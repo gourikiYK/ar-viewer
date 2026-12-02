@@ -33,6 +33,8 @@
   #dim { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   #dim text { fill:#d00; font-size:14px; font-weight:bold; paint-order:stroke; stroke:#fff; stroke-width:4px; text-anchor:middle; }
   #dim line { stroke:#e00; stroke-width:2.5; marker-start:url(#ar); marker-end:url(#ar); }
+  #gz { position:absolute; top:8px; right:8px; touch-action:none; }
+  #gz g.hit { cursor:pointer; }
   .dp { display:block; width:2px; height:2px; pointer-events:none; }
   details { background:#fff; border:1px solid #ccc; border-radius:10px; padding:8px 12px; margin:8px 0; font-size:14px; }
   details summary { cursor:pointer; font-weight:bold; }
@@ -47,7 +49,7 @@
     <a id="openSafari" href="#">Safariで開く</a><button id="copyUrl" type="button">URLをコピー</button>
   </div>
   <div class="stage">
-  <model-viewer id="mv" ar-placement="floor" camera-orbit="35deg 65deg auto"
+  <model-viewer id="mv" ar-placement="floor" camera-orbit="35deg 65deg auto" min-camera-orbit="auto 1deg auto" max-camera-orbit="auto 179deg auto"
     src="model.glb"
     alt="3Dモデル"
     ar
@@ -55,11 +57,11 @@
     quick-look-browsers="safari chrome"
     ar-scale="auto"
     camera-controls
-    auto-rotate
     shadow-intensity="1"
     environment-image="neutral">
     <button slot="ar-button" id="arBtn">ARで見る</button>
   </model-viewer>
+  <svg id="gz" width="104" height="104" viewBox="0 0 104 104"></svg>
   <svg id="dim"><defs><marker id="ar" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#e00"/></marker></defs><g id="dimg"></g></svg>
   </div>
 
@@ -77,7 +79,16 @@
   </div>
 
     <div class="scale">
-    <label><input type="checkbox" id="dimChk" checked> 寸法を表示（3Dプレビューのみ。ARの画面には出ません）</label>
+    <label><input type="checkbox" id="autoChk" checked> 自動回転</label>　<label><input type="checkbox" id="dimChk" checked> 寸法を表示（3Dプレビューのみ。ARの画面には出ません）</label>
+  </div>
+  <div class="scale">
+    <span>視点：</span>
+    <button type="button" class="vw" data-t="0" data-p="90">正面</button>
+    <button type="button" class="vw" data-t="180" data-p="90">背面</button>
+    <button type="button" class="vw" data-t="-90" data-p="90">左</button>
+    <button type="button" class="vw" data-t="90" data-p="90">右</button>
+    <button type="button" class="vw" data-t="0" data-p="0">上面</button>
+    <button type="button" class="vw" data-t="35" data-p="65">斜め</button>
   </div>
   <div class="scale">
     <span>ARのサイズ：</span>
@@ -169,22 +180,21 @@
       {a:[mn.x-o, mn.y, mx.z+o], b:[mn.x-o, mx.y, mx.z+o], v:s.y}];
     svg.innerHTML = '';
     dims = L.map((l, i) => {
-      const mk = (p, k) => { const e = document.createElement('div'); e.slot = 'hotspot-d' + i + k; e.className = 'dp'; e.dataset.dim = '1'; e.dataset.position = p.map(n => n + 'm').join(' '); mv.appendChild(e); return e.slot; };
-      const d = {n1:mk(l.a,'a'), n2:mk(l.b,'b'), v:l.v};
+      const mk = (p, k) => { const e = document.createElement('div'); e.slot = 'hotspot-d' + i + k; e.className = 'dp'; e.dataset.dim = '1'; e.dataset.position = p.map(n => n + 'm').join(' '); mv.appendChild(e); return e; };
+      const d = {e1:mk(l.a,'a'), e2:mk(l.b,'b'), v:l.v};
       d.line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
       d.text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
       d.text.textContent = Math.round(l.v * 1000 / curFactor()) + 'mm';
       svg.append(d.line, d.text);
       return d;
     });
-    requestAnimationFrame(drawDims);
   }
   function drawDims() {
     svg.style.display = dimChk.checked ? '' : 'none';
+    const s = mv.getBoundingClientRect();
+    const pos = (e) => { const r = e.getBoundingClientRect(); return {x: r.left + r.width/2 - s.left, y: r.top + r.height/2 - s.top}; };
     dims.forEach(d => {
-      const a = mv.queryHotspot(d.n1), b = mv.queryHotspot(d.n2);
-      if (!a || !b) return;
-      const p = a.canvasPosition, q = b.canvasPosition;
+      const p = pos(d.e1), q = pos(d.e2);
       d.line.setAttribute('x1', p.x); d.line.setAttribute('y1', p.y);
       d.line.setAttribute('x2', q.x); d.line.setAttribute('y2', q.y);
       d.text.setAttribute('x', (p.x + q.x) / 2); d.text.setAttribute('y', (p.y + q.y) / 2 - 6);
@@ -205,9 +215,60 @@
   scBtns.forEach(b => b.addEventListener('click', () => { status.textContent = ''; mv.src = SCALED[b.dataset.n]; }));
   mv.addEventListener('load', () => { updateScaleUI(); });
   mv.addEventListener('load', buildDims);
-  mv.addEventListener('camera-change', drawDims);
-  window.addEventListener('resize', drawDims);
   dimChk.addEventListener('change', drawDims);
+  // ---- 軸ギズモ（Blenderのナビゲーションギズモ風）。丸をクリックでその方向から見る ----
+  const gz = document.getElementById('gz');
+  // 表示上の軸はCAD/Blender式（Zが上）。glTFはY上なので変換: X→X, Y→-Z, Z→Y
+  const AX = [{n:'X', c:'#ff3352', v:[1,0,0]}, {n:'Y', c:'#8bdc00', v:[0,0,-1]}, {n:'Z', c:'#2890ff', v:[0,1,0]}];
+  const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  function drawGizmo() {
+    const o = mv.getCameraOrbit(), th = o.theta, ph = o.phi;
+    const R = [Math.cos(th), 0, -Math.sin(th)];
+    const U = [-Math.cos(ph)*Math.sin(th), Math.sin(ph), -Math.cos(ph)*Math.cos(th)];
+    const D = [Math.sin(ph)*Math.sin(th), Math.cos(ph), Math.sin(ph)*Math.cos(th)];
+    const pts = [];
+    AX.forEach(a => [1, -1].forEach(sg => {
+      const v = a.v.map(x => x * sg);
+      pts.push({a, sg, v, x: 52 + dot(v, R) * 34, y: 52 - dot(v, U) * 34, z: dot(v, D)});
+    }));
+    pts.sort((p, q) => p.z - q.z);
+    let s = '<circle cx="52" cy="52" r="48" fill="rgba(128,128,128,0.18)"/>';
+    pts.filter(p => p.sg > 0).forEach(p => { s += `<line x1="52" y1="52" x2="${p.x}" y2="${p.y}" stroke="${p.a.c}" stroke-width="3"/>`; });
+    pts.forEach(p => {
+      const pos = p.sg > 0;
+      s += `<g class="hit" data-v="${p.v.join(',')}"><circle cx="${p.x}" cy="${p.y}" r="${pos ? 10 : 8}" fill="${pos ? p.a.c : 'rgba(255,255,255,0.35)'}" stroke="${p.a.c}" stroke-width="2"/>` +
+           (pos ? `<text x="${p.x}" y="${p.y + 4.5}" text-anchor="middle" font-size="13" font-weight="bold" fill="#111" style="pointer-events:none">${p.a.n}</text>` : '') + '</g>';
+    });
+    gz.innerHTML = s;
+  }
+  gz.addEventListener('click', (e) => {
+    const g = e.target.closest('g.hit'); if (!g) return;
+    const d = g.dataset.v.split(',').map(Number);
+    const phi = Math.acos(Math.max(-1, Math.min(1, d[1])));
+    const theta = Math.abs(d[1]) > 0.99 ? mv.getCameraOrbit().theta : Math.atan2(d[0], d[2]);
+    goView(theta, phi);
+  });
+  // 視点を切り替える（現在の角度から近い回り方で移動）
+  function goView(theta, phi) {
+    autoChk.checked = false;
+    const cur = mv.getCameraOrbit().theta;
+    const delta = ((theta - cur + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    mv.cameraOrbit = `${cur + delta}rad ${phi}rad auto`;
+  }
+  document.querySelectorAll('.vw').forEach(b => b.addEventListener('click', () =>
+    goView(+b.dataset.t * Math.PI / 180, +b.dataset.p * Math.PI / 180)));
+  // 自動回転は、モデルではなくカメラを回す（寸法線・ギズモと同じ動きにして追従させる）
+  const autoChk = document.getElementById('autoChk');
+  mv.addEventListener('pointerdown', () => { autoChk.checked = false; });
+  let lastT = performance.now();
+  (function frame(t) {
+    const dt = Math.min(0.05, (t - lastT) / 1000); lastT = t;
+    if (autoChk.checked && mv.loaded) {
+      const o = mv.getCameraOrbit();
+      if (isFinite(o.radius)) mv.cameraOrbit = `${o.theta + 0.4 * dt}rad ${o.phi}rad ${o.radius}m`;
+    }
+    drawDims(); drawGizmo(); requestAnimationFrame(frame);
+  })(performance.now());
 </script>
 <script type="module">
   // ---- OBJ → GLB 変換 ----
