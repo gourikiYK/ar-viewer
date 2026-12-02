@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AR 3Dビューア</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <script type="module" src="https://cdn.jsdelivr.net/npm/@google/model-viewer@3.5.0/dist/model-viewer.min.js"></script>
 <style>
   body { margin: 0; font-family: sans-serif; background: #f4f4f6; color: #222; }
@@ -24,12 +25,28 @@
   .note { font-size: 13px; color: #555; line-height: 1.6; }
   #status { font-size: 13px; color: #c5221f; }
   .scale { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0 0 8px; font-size:14px; }
+  .scale button:disabled { cursor:not-allowed; }
   .scale button.on { background:#1a73e8; color:#fff; border-color:#1a73e8; }
+  #iosWarn { display:none; background:#fff3cd; border:1px solid #e0b000; border-radius:10px; padding:10px 12px; margin:0 0 10px; font-size:14px; line-height:1.6; }
+  #iosWarn button, #iosWarn a { display:inline-block; margin:6px 6px 0 0; padding:8px 12px; font-size:14px; border-radius:8px; border:1px solid #bbb; background:#fff; color:#222; text-decoration:none; cursor:pointer; }
+  .stage { position:relative; }
+  #dim { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  #dim text { fill:#d00; font-size:14px; font-weight:bold; paint-order:stroke; stroke:#fff; stroke-width:4px; text-anchor:middle; }
+  #dim line { stroke:#e00; stroke-width:2.5; marker-start:url(#ar); marker-end:url(#ar); }
+  .dp { display:block; width:2px; height:2px; pointer-events:none; }
+  details { background:#fff; border:1px solid #ccc; border-radius:10px; padding:8px 12px; margin:8px 0; font-size:14px; }
+  details summary { cursor:pointer; font-weight:bold; }
+  details .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
 </style>
 </head>
 <body>
 <header>AR 3Dビューア</header>
 <main>
+  <div id="iosWarn">
+    このブラウザではARを起動できない場合があります。<b>Safari</b>で開き直してください。<br>
+    <a id="openSafari" href="#">Safariで開く</a><button id="copyUrl" type="button">URLをコピー</button>
+  </div>
+  <div class="stage">
   <model-viewer id="mv" ar-placement="floor" camera-orbit="35deg 65deg auto"
     src="model.glb"
     alt="3Dモデル"
@@ -43,6 +60,8 @@
     environment-image="neutral">
     <button slot="ar-button" id="arBtn">ARで見る</button>
   </model-viewer>
+  <svg id="dim"><defs><marker id="ar" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#e00"/></marker></defs><g id="dimg"></g></svg>
+  </div>
 
   <div class="controls">
     <select id="sel">
@@ -58,10 +77,22 @@
   </div>
 
     <div class="scale">
+    <label><input type="checkbox" id="dimChk" checked> 寸法を表示（3Dプレビューのみ。ARの画面には出ません）</label>
+  </div>
+  <div class="scale">
     <span>ARのサイズ：</span>
     <button id="fixedBtn" type="button">実寸に固定</button>
     <button id="freeBtn" type="button" class="on">拡大・縮小できる</button>
   </div>
+  <details>
+    <summary>GLBに変換（OBJ → GLB）</summary>
+    <div class="row">
+      <label class="file">OBJを選ぶ<input type="file" id="objFile" accept=".obj"></label>
+      <select id="unitSel"><option value="0.001">単位: mm</option><option value="0.01">単位: cm</option><option value="1">単位: m</option></select>
+      <select id="upSel"><option value="z">上方向: Z（Inventor等）</option><option value="y">上方向: Y</option></select>
+    </div>
+    <div class="row"><span id="cvStatus">変換するとプレビューに表示され、GLBをダウンロードできます。ARで使うには、そのGLBをGitHubにアップロードしてください。</span> <a id="dl" style="display:none">GLBをダウンロード</a></div>
+  </details>
   <div id="status"></div>
   <p class="note">
     ・Android：Chrome + ARCore対応端末で「ARで見る」を押すとカメラが起動します。<br>
@@ -112,6 +143,106 @@
   }
   fixedBtn.addEventListener('click', () => setScaleMode('fixed'));
   freeBtn.addEventListener('click', () => setScaleMode('auto'));
+  // iPhoneのSafari以外（Chromeなど）向けの案内
+  const ua = navigator.userAgent;
+  const isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const notSafari = /CriOS|FxiOS|EdgiOS|OPiOS|Line|Instagram|FBAN|FBAV/.test(ua);
+  if (isIOS && notSafari) {
+    document.getElementById('iosWarn').style.display = 'block';
+    document.getElementById('openSafari').href = 'x-safari-' + location.href;
+    document.getElementById('copyUrl').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(location.href); alert('URLをコピーしました。Safariに貼り付けて開いてください。'); }
+      catch (e) { prompt('このURLをコピーしてSafariで開いてください', location.href); }
+    });
+  }
+  // ---- 3D寸法表示 ----
+  const svg = document.getElementById('dimg'), dimChk = document.getElementById('dimChk');
+  let dims = [];
+  function buildDims() {
+    mv.querySelectorAll('[data-dim]').forEach(e => e.remove());
+    const c = mv.getBoundingBoxCenter(), s = mv.getDimensions();
+    const mn = {x:c.x-s.x/2, y:c.y-s.y/2, z:c.z-s.z/2}, mx = {x:c.x+s.x/2, y:c.y+s.y/2, z:c.z+s.z/2};
+    const o = Math.max(s.x, s.y, s.z) * 0.06;
+    const L = [
+      {a:[mn.x, mn.y, mx.z+o], b:[mx.x, mn.y, mx.z+o], v:s.x},
+      {a:[mx.x+o, mn.y, mn.z], b:[mx.x+o, mn.y, mx.z], v:s.z},
+      {a:[mn.x-o, mn.y, mx.z+o], b:[mn.x-o, mx.y, mx.z+o], v:s.y}];
+    svg.innerHTML = '';
+    dims = L.map((l, i) => {
+      const mk = (p, k) => { const e = document.createElement('div'); e.slot = 'hotspot-d' + i + k; e.className = 'dp'; e.dataset.dim = '1'; e.dataset.position = p.map(n => n + 'm').join(' '); mv.appendChild(e); return e.slot; };
+      const d = {n1:mk(l.a,'a'), n2:mk(l.b,'b'), v:l.v};
+      d.line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      d.text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      d.text.textContent = Math.round(l.v * 1000 / curFactor()) + 'mm';
+      svg.append(d.line, d.text);
+      return d;
+    });
+    requestAnimationFrame(drawDims);
+  }
+  function drawDims() {
+    svg.style.display = dimChk.checked ? '' : 'none';
+    dims.forEach(d => {
+      const a = mv.queryHotspot(d.n1), b = mv.queryHotspot(d.n2);
+      if (!a || !b) return;
+      const p = a.canvasPosition, q = b.canvasPosition;
+      d.line.setAttribute('x1', p.x); d.line.setAttribute('y1', p.y);
+      d.line.setAttribute('x2', q.x); d.line.setAttribute('y2', q.y);
+      d.text.setAttribute('x', (p.x + q.x) / 2); d.text.setAttribute('y', (p.y + q.y) / 2 - 6);
+    });
+  }
+  // ---- 縮尺ボタン（縮小版GLBに差し替え。ARの実際の表示サイズも変わります）----
+  const SCALED = {1:'model.glb', 2:'model_1_2.glb', 4:'model_1_4.glb', 10:'model_1_10.glb'};
+  const scBtns = document.querySelectorAll('.sc');
+  function curN() {
+    for (const [n, u] of Object.entries(SCALED)) if ((mv.src || '').split('?')[0].endsWith('/' + u) || mv.src === u) return +n;
+    return 0;
+  }
+  function curFactor() { return curN() ? 1 / curN() : 1; }
+  function updateScaleUI() {
+    const n = curN();
+    scBtns.forEach(b => { b.disabled = !n; b.style.opacity = n ? 1 : 0.4; b.classList.toggle('on', +b.dataset.n === n); });
+  }
+  scBtns.forEach(b => b.addEventListener('click', () => { status.textContent = ''; mv.src = SCALED[b.dataset.n]; }));
+  mv.addEventListener('load', () => { updateScaleUI(); });
+  mv.addEventListener('load', buildDims);
+  mv.addEventListener('camera-change', drawDims);
+  window.addEventListener('resize', drawDims);
+  dimChk.addEventListener('change', drawDims);
+</script>
+<script type="module">
+  // ---- OBJ → GLB 変換 ----
+  import * as THREE from 'three';
+  import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+  import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+  const mv = document.getElementById('mv'), st = document.getElementById('cvStatus'), dl = document.getElementById('dl');
+  document.getElementById('objFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    st.textContent = '変換中…（大きいファイルは数十秒かかります）';
+    try {
+      const obj = new OBJLoader().parse(await f.text());
+      obj.traverse(m => {
+        if (!m.isMesh) return;
+        const name = (Array.isArray(m.material) ? m.material[0] : m.material).name || '';
+        const t = name.split('_')[0].split(',').map(Number);
+        const col = new THREE.Color(0.7, 0.7, 0.7);
+        if (t.length === 3 && t.every(n => n >= 0 && n <= 255)) col.setRGB(t[0]/255, t[1]/255, t[2]/255, THREE.SRGBColorSpace);
+        const glass = name.startsWith('213,239,255');
+        m.material = new THREE.MeshStandardMaterial({ color: col, metalness: 0.2, roughness: 0.6, side: THREE.DoubleSide, transparent: glass, opacity: glass ? 0.35 : 1 });
+      });
+      const g = new THREE.Group(); g.add(obj);
+      if (document.getElementById('upSel').value === 'z') obj.rotation.x = -Math.PI / 2;
+      obj.scale.setScalar(parseFloat(document.getElementById('unitSel').value));
+      g.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(g), c = box.getCenter(new THREE.Vector3());
+      obj.position.set(-c.x, -box.min.y, -c.z);
+      new GLTFExporter().parse(g, (buf) => {
+        const url = URL.createObjectURL(new Blob([buf], { type: 'model/gltf-binary' }));
+        mv.src = url;
+        dl.href = url; dl.download = f.name.replace(/\.obj$/i, '') + '.glb'; dl.style.display = '';
+        st.textContent = '変換しました（' + (buf.byteLength / 1e6).toFixed(1) + 'MB）。';
+      }, (err) => { st.textContent = '変換に失敗しました: ' + err; }, { binary: true });
+    } catch (err) { st.textContent = '変換に失敗しました: ' + err; }
+  });
 </script>
 </body>
 </html>
