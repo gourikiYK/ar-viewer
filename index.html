@@ -170,18 +170,17 @@
   const svg = document.getElementById('dimg'), dimChk = document.getElementById('dimChk');
   let dims = [];
   function buildDims() {
-    mv.querySelectorAll('[data-dim]').forEach(e => e.remove());
+    // 寸法線の端点を、バウンディングボックスの角から少し外側に取る（モデル座標）
     const c = mv.getBoundingBoxCenter(), s = mv.getDimensions();
-    const mn = {x:c.x-s.x/2, y:c.y-s.y/2, z:c.z-s.z/2}, mx = {x:c.x+s.x/2, y:c.y+s.y/2, z:c.z+s.z/2};
+    const mn = [c.x-s.x/2, c.y-s.y/2, c.z-s.z/2], mx = [c.x+s.x/2, c.y+s.y/2, c.z+s.z/2];
     const o = Math.max(s.x, s.y, s.z) * 0.06;
     const L = [
-      {a:[mn.x, mn.y, mx.z+o], b:[mx.x, mn.y, mx.z+o], v:s.x},
-      {a:[mx.x+o, mn.y, mn.z], b:[mx.x+o, mn.y, mx.z], v:s.z},
-      {a:[mn.x-o, mn.y, mx.z+o], b:[mn.x-o, mx.y, mx.z+o], v:s.y}];
+      {a:[mn[0], mn[1], mx[2]+o], b:[mx[0], mn[1], mx[2]+o], v:s.x},
+      {a:[mx[0]+o, mn[1], mn[2]], b:[mx[0]+o, mn[1], mx[2]], v:s.z},
+      {a:[mn[0]-o, mn[1], mx[2]+o], b:[mn[0]-o, mx[1], mx[2]+o], v:s.y}];
     svg.innerHTML = '';
-    dims = L.map((l, i) => {
-      const mk = (p, k) => { const e = document.createElement('div'); e.slot = 'hotspot-d' + i + k; e.className = 'dp'; e.dataset.dim = '1'; e.dataset.position = p.map(n => n + 'm').join(' '); mv.appendChild(e); return e; };
-      const d = {e1:mk(l.a,'a'), e2:mk(l.b,'b'), v:l.v};
+    dims = L.map(l => {
+      const d = {a:l.a, b:l.b};
       d.line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
       d.text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
       d.text.textContent = Math.round(l.v * 1000 / curFactor()) + 'mm';
@@ -189,12 +188,25 @@
       return d;
     });
   }
+  // カメラの向き・距離・画角から、3D座標を画面座標に自分で投影する（ホットスポットに頼らない）
   function drawDims() {
     svg.style.display = dimChk.checked ? '' : 'none';
-    const s = mv.getBoundingClientRect();
-    const pos = (e) => { const r = e.getBoundingClientRect(); return {x: r.left + r.width/2 - s.left, y: r.top + r.height/2 - s.top}; };
+    if (!dims.length || !mv.loaded) return;
+    const r = mv.getBoundingClientRect(), W = r.width, H = r.height;
+    const o = mv.getCameraOrbit(), T = mv.getCameraTarget();
+    const th = o.theta, ph = o.phi, rad = o.radius;
+    const fov = mv.getFieldOfView() * Math.PI / 180, tn = Math.tan(fov / 2);
+    if (!isFinite(rad) || !isFinite(tn)) return;
+    const R = [Math.cos(th), 0, -Math.sin(th)];
+    const U = [-Math.cos(ph)*Math.sin(th), Math.sin(ph), -Math.cos(ph)*Math.cos(th)];
+    const D = [Math.sin(ph)*Math.sin(th), Math.cos(ph), Math.sin(ph)*Math.cos(th)];
+    const proj = (P) => {
+      const q = [P[0]-T.x, P[1]-T.y, P[2]-T.z];
+      const depth = rad - dot(q, D);
+      return {x: W/2 + dot(q, R) / (depth * tn * (W/H)) * W/2, y: H/2 - dot(q, U) / (depth * tn) * H/2};
+    };
     dims.forEach(d => {
-      const p = pos(d.e1), q = pos(d.e2);
+      const p = proj(d.a), q = proj(d.b);
       d.line.setAttribute('x1', p.x); d.line.setAttribute('y1', p.y);
       d.line.setAttribute('x2', q.x); d.line.setAttribute('y2', q.y);
       d.text.setAttribute('x', (p.x + q.x) / 2); d.text.setAttribute('y', (p.y + q.y) / 2 - 6);
@@ -217,6 +229,7 @@
   mv.addEventListener('load', buildDims);
   dimChk.addEventListener('change', drawDims);
   // ---- 軸ギズモ（Blenderのナビゲーションギズモ風）。丸をクリックでその方向から見る ----
+  let pauseUntil = 0;
   const gz = document.getElementById('gz');
   // 表示上の軸はCAD/Blender式（Zが上）。glTFはY上なので変換: X→X, Y→-Z, Z→Y
   const AX = [{n:'X', c:'#ff3352', v:[1,0,0]}, {n:'Y', c:'#8bdc00', v:[0,0,-1]}, {n:'Z', c:'#2890ff', v:[0,1,0]}];
@@ -250,7 +263,7 @@
   });
   // 視点を切り替える（現在の角度から近い回り方で移動）
   function goView(theta, phi) {
-    autoChk.checked = false;
+    pauseUntil = performance.now() + 1200;  // 視点移動のあいだだけ自動回転を一時停止
     const cur = mv.getCameraOrbit().theta;
     const delta = ((theta - cur + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
     mv.cameraOrbit = `${cur + delta}rad ${phi}rad auto`;
@@ -259,11 +272,15 @@
     goView(+b.dataset.t * Math.PI / 180, +b.dataset.p * Math.PI / 180)));
   // 自動回転は、モデルではなくカメラを回す（寸法線・ギズモと同じ動きにして追従させる）
   const autoChk = document.getElementById('autoChk');
-  mv.addEventListener('pointerdown', () => { autoChk.checked = false; });
+  // チェックが入っている間は回り続ける。ドラッグ中と視点移動の直後だけ一時停止する
+  let dragging = false;
+  mv.addEventListener('pointerdown', () => { dragging = true; });
+  window.addEventListener('pointerup', () => { dragging = false; });
+  window.addEventListener('pointercancel', () => { dragging = false; });
   let lastT = performance.now();
   (function frame(t) {
     const dt = Math.min(0.05, (t - lastT) / 1000); lastT = t;
-    if (autoChk.checked && mv.loaded) {
+    if (autoChk.checked && mv.loaded && !dragging && t > pauseUntil) {
       const o = mv.getCameraOrbit();
       if (isFinite(o.radius)) mv.cameraOrbit = `${o.theta + 0.4 * dt}rad ${o.phi}rad ${o.radius}m`;
     }
