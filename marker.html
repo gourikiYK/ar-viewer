@@ -29,6 +29,33 @@
 <script src="https://cdn.jsdelivr.net/npm/aframe@1.4.2/dist/aframe-v1.4.2.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@ar-js-org/ar.js@3.4.5/aframe/build/aframe-ar.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/aframe-extras@7.2.0/dist/aframe-extras.min.js"></script>
+<script>
+// マーカーを見失っても hold ミリ秒は最後の位置に表示し続ける＋なめらかに追従
+AFRAME.registerComponent('follow-marker', {
+  schema: { marker: { type: 'selector' }, hold: { default: 1500 }, ease: { default: 0.45 } },
+  init() {
+    this.lastSeen = 0; this.has = false;
+    this.p = new THREE.Vector3(); this.q = new THREE.Quaternion(); this.s = new THREE.Vector3();
+    this.el.object3D.visible = false;
+  },
+  tick(t) {
+    const m = this.data.marker && this.data.marker.object3D, o = this.el.object3D;
+    if (!m) return;
+    if (m.visible) {
+      m.updateMatrixWorld(true);
+      m.matrixWorld.decompose(this.p, this.q, this.s);
+      if (!this.has) { o.position.copy(this.p); o.quaternion.copy(this.q); o.scale.copy(this.s); this.has = true; }
+      else {
+        const k = this.data.ease;
+        o.position.lerp(this.p, k); o.quaternion.slerp(this.q, k); o.scale.lerp(this.s, k);
+      }
+      this.lastSeen = t; o.visible = true;
+    } else if (this.has && t - this.lastSeen > this.data.hold) {
+      o.visible = false; this.has = false;
+    }
+  }
+});
+</script>
 </head>
 <body>
 <div class="loading" id="loading">カメラを準備中…<div class="err" id="err"></div></div>
@@ -48,12 +75,13 @@
 
 <a-scene embedded vr-mode-ui="enabled: false" loading-screen="enabled: false"
   renderer="antialias: true; colorManagement: true; logarithmicDepthBuffer: true; precision: medium"
-  arjs="sourceType: webcam; cameraParametersUrl: camera_para.dat; debugUIEnabled: false; detectionMode: mono; patternRatio: 0.5; sourceWidth: 1280; sourceHeight: 960; displayWidth: 1280; displayHeight: 960">
-  <a-marker id="mk" type="pattern" url="smartdeck.patt" emitevents="true"
-    smooth="true" smoothCount="6" smoothTolerance="0.01" smoothThreshold="2">
+  arjs="sourceType: webcam; cameraParametersUrl: camera_para.dat; canvasWidth: 960; canvasHeight: 720; maxDetectionRate: 60; debugUIEnabled: false; detectionMode: mono; patternRatio: 0.5; sourceWidth: 1280; sourceHeight: 960; displayWidth: 1280; displayHeight: 960">
+  <a-marker id="mk" type="pattern" url="smartdeck.patt" emitevents="true" minConfidence="0.4"></a-marker>
+  <!-- マーカーの位置を追いかける土台。斜めにして一瞬見失っても、しばらく最後の位置で表示し続ける -->
+  <a-entity id="anchor" follow-marker="marker: #mk; hold: 1500">
     <!-- smartdeck.glb は約12cm。マーカー1辺=1単位なので10倍でカードより少し大きく表示 -->
     <a-entity id="model" gltf-model="smartdeck.glb" animation-mixer="loop: repeat" scale="10 10 10"></a-entity>
-  </a-marker>
+  </a-entity>
   <a-entity light="type: ambient; intensity: 0.9"></a-entity>
   <a-entity light="type: directional; intensity: 1.4" position="1 3 2"></a-entity>
   <a-entity camera></a-entity>
@@ -72,14 +100,17 @@
     pauseBtn.textContent = p ? '再生' : '一時停止';
   };
   mk.addEventListener('markerFound', () => {
+    clearTimeout(lostTimer);
     hint.classList.add('hide'); badge.textContent = '認識中'; badge.classList.add('on');
     // 2秒以上見失っていたら最初から見せる
-    if (!lostAt || Date.now() - lostAt > 2000) restart();
+    if (!lostAt || Date.now() - lostAt > 3000) restart();
     console.log('[AR] markerFound');
   });
+  let lostTimer = 0;
   mk.addEventListener('markerLost', () => {
-    hint.classList.remove('hide'); badge.textContent = '探しています'; badge.classList.remove('on');
     lostAt = Date.now(); console.log('[AR] markerLost');
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(() => { hint.classList.remove('hide'); badge.textContent = '探しています'; badge.classList.remove('on'); }, 1500);
   });
   document.getElementById('tabs').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
